@@ -1,0 +1,14 @@
+{
+    "display_name": "Fork Music (music player + DJ)",
+    "loading_order": 120,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "aaliyahaustin791",
+    "version": "0.2.5",
+    "homePage": "https://github.com/aaliyahaustin791-bit/SillyTavern",
+    "hooks": {
+        "activate": "init"
+    }
+}

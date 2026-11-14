@@ -67,6 +67,8 @@ import { UPLOADS_DIRECTORY } from './constants.js';
 
 // Routers
 import { router as usersPublicRouter } from './endpoints/users-public.js';
+// FORK: music library API for the fork-music player extension.
+import { router as forkMusicRouter } from './endpoints/fork-music.js';
 import { init as statsInit, onExit as statsOnExit } from './endpoints/stats.js';
 import { checkForNewContent } from './endpoints/content-manager.js';
 import { init as settingsInit } from './endpoints/settings.js';
@@ -260,6 +262,9 @@ app.post('/api/ping', (request, response) => {
 
     response.sendStatus(204);
 });
+
+// FORK: local music library (fork-music player extension). Authenticated.
+app.use('/api/fork-music', forkMusicRouter);
 
 if (cliArgs.enableCorsProxy) {
     app.use('/proxy/:url(*)', corsProxyMiddleware);

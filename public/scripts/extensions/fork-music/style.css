@@ -1,0 +1,417 @@
+/* Fork Music — floating player widget + settings surface.
+   Scoped under #fm-widget / #fm-settings-* so nothing collides with ST core
+   or third-party extension styling. */
+
+#fm-widget,
+#fm-settings-inline,
+#fm-settings-drawer {
+    --fm-bg: var(--SmartThemeBlurTintColor, #1b1b20);
+    --fm-fg: var(--SmartThemeBodyColor, #e8e8ec);
+    --fm-muted: color-mix(in srgb, var(--fm-fg) 55%, transparent);
+    --fm-accent: var(--SmartThemeQuoteColor, #7c8cff);
+    --fm-border: color-mix(in srgb, var(--fm-fg) 18%, transparent);
+    --fm-tile: color-mix(in srgb, var(--fm-fg) 9%, transparent);
+    box-sizing: border-box;
+}
+
+/* ── Floating widget ─────────────────────────────────────────────────────── */
+#fm-widget {
+    position: fixed;
+    z-index: 1000030; /* above the fork sheets (1000001) */
+    width: min(92vw, 340px);
+    background: var(--fm-bg);
+    color: var(--fm-fg);
+    border: 1px solid var(--fm-border);
+    border-radius: 16px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    font-size: 13px;
+    overflow: hidden;
+    animation: fm-in 0.22s ease-out;
+    backdrop-filter: none; /* keep the mobile perf win — no blur */
+}
+
+@keyframes fm-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+#fm-widget.fm-playing {
+    border-color: color-mix(in srgb, var(--fm-accent) 55%, transparent);
+}
+
+.fm-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 10px;
+    cursor: grab;
+    touch-action: pan-x; /* vertical drags are ours, horizontal passes through */
+    user-select: none;
+}
+
+.fm-art {
+    flex: none;
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--fm-tile);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--fm-accent);
+    font-size: 15px;
+    /* ⚠️ Never let the cover escape this 38px tile. The <img> is a flex item,
+       so min-width:auto = the image's NATURAL width (Spotify hands us the
+       640px art) — without these two rules it overflowed the entire widget.
+       Worse, `#fm-widget.fm-playing .fm-art` runs a transform animation, which
+       makes .fm-art a stacking context, so the giant art painted OVER every
+       control the moment playback started ("all the music controls vanish"). */
+    overflow: hidden;
+}
+
+.fm-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+#fm-widget.fm-playing .fm-art {
+    animation: fm-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes fm-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.06); }
+}
+
+.fm-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.fm-title {
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.25;
+}
+
+.fm-sub {
+    color: var(--fm-muted);
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Collapsed = header only */
+#fm-widget.fm-collapsed .fm-body {
+    display: none;
+}
+
+.fm-body {
+    padding: 0 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    /* Belt and braces: give the whole control surface its own paint layer so no
+       overflowing image (or the .fm-playing pulse on .fm-art, which is a
+       transform animation and therefore a stacking context) can ever paint over
+       the transport controls again. */
+    position: relative;
+    z-index: 1;
+}
+
+.fm-icon {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    border: none;
+    border-radius: 10px;
+    background: var(--fm-tile);
+    color: var(--fm-fg);
+    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.fm-icon:hover,
+.fm-icon.is-active {
+    background: color-mix(in srgb, var(--fm-accent) 30%, transparent);
+    color: #fff;
+}
+
+.fm-round {
+    border-radius: 50%;
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    font-size: 12px;
+}
+
+.fm-play {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    border-radius: 50%;
+    background: var(--fm-accent);
+    color: #fff;
+    font-size: 16px;
+}
+
+.fm-play:hover {
+    background: color-mix(in srgb, var(--fm-accent) 80%, #fff);
+    color: #fff;
+}
+
+.fm-sourcebar {
+    display: flex;
+    gap: 6px;
+}
+
+.fm-src {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 30px;
+    border: 1px solid var(--fm-border);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--fm-muted);
+    font-size: 11px;
+    cursor: pointer;
+    touch-action: manipulation;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.fm-src.is-active {
+    background: color-mix(in srgb, var(--fm-accent) 26%, transparent);
+    border-color: var(--fm-accent);
+    color: #fff;
+}
+
+.fm-moods {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    max-height: 78px;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+}
+
+.fm-chip {
+    border: 1px solid var(--fm-border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--fm-muted);
+    font-size: 10.5px;
+    padding: 3px 9px;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.fm-chip.is-active {
+    background: color-mix(in srgb, var(--fm-accent) 30%, transparent);
+    border-color: var(--fm-accent);
+    color: #fff;
+}
+
+.fm-count {
+    opacity: 0.6;
+}
+
+.fm-progress {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--fm-tile);
+    overflow: hidden;
+}
+
+.fm-progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--fm-accent);
+    transition: width 0.5s linear;
+}
+
+.fm-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.fm-volrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.fm-range {
+    flex: 1 1 auto;
+    min-width: 0;
+    accent-color: var(--fm-accent);
+    height: 22px;
+}
+
+.fm-volval {
+    color: var(--fm-muted);
+    font-size: 11px;
+    min-width: 22px;
+    text-align: right;
+}
+
+/* ── Settings surfaces ──────────────────────────────────────────────────── */
+#fm-settings-inline {
+    position: fixed;
+    z-index: 1000031;
+    top: 60px;
+    left: 8px;
+    right: 8px;
+    max-height: 78vh;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    background: var(--fm-bg);
+    color: var(--fm-fg);
+    border: 1px solid var(--fm-border);
+    border-radius: 14px;
+    padding: 10px 12px 14px;
+    font-size: 13px;
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+}
+
+#fm-settings-drawer {
+    color: var(--fm-fg);
+    font-size: 12.5px;
+    margin-bottom: 6px;
+}
+
+.fm-set-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+    font-size: 14px;
+}
+
+.fm-set-title {
+    font-weight: 700;
+    margin: 8px 0 6px;
+    color: var(--fm-accent);
+}
+
+.fm-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 4px 0;
+}
+
+.fm-row > span {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.fm-input {
+    flex: 0 1 46%;
+    min-width: 0;
+    background: var(--fm-tile);
+    border: 1px solid var(--fm-border);
+    border-radius: 8px;
+    color: var(--fm-fg);
+    padding: 5px 8px;
+    font-size: 12px;
+}
+
+.fm-btn {
+    border: 1px solid var(--fm-border);
+    border-radius: 8px;
+    background: var(--fm-tile);
+    color: var(--fm-fg);
+    font-size: 12px;
+    padding: 6px 10px;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.fm-btn:hover {
+    background: color-mix(in srgb, var(--fm-accent) 26%, transparent);
+}
+
+.fm-lib-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+
+.fm-lib-note {
+    color: var(--fm-muted);
+    font-size: 10.5px;
+    line-height: 1.35;
+    margin: 4px 0;
+}
+
+.fm-lib-list {
+    max-height: 240px;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    margin-top: 6px;
+}
+
+.fm-lib-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--fm-border);
+}
+
+.fm-lib-info {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.fm-lib-title {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.fm-lib-path {
+    color: var(--fm-muted);
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.fm-lib-mood {
+    flex: 0 0 74px;
+    width: 74px;
+}
+
+/* ── Narrow phones ──────────────────────────────────────────────────────── */
+@media (max-width: 420px) {
+    #fm-widget {
+        width: min(94vw, 320px);
+    }
+    .fm-src {
+        font-size: 10px;
+    }
+    .fm-icon {
+        width: 34px;
+        height: 34px;
+        min-width: 34px;
+    }
+}
