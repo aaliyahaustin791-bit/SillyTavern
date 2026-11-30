@@ -843,7 +843,7 @@ function addSettings() {
                 <input id="fork-sticky-drawers-toggle" type="checkbox" data-setting="stickyDrawers">
                 <span>Keep panels open until closed (tapping outside won't dismiss them)</span>
             </label>
-            <small>Fork Mobile — v0.2.33 (sticky drawers · ⋮ puts the panel away · home font · portrait cards · swipe-close tolerates scrolling)</small>
+            <small>Fork Mobile — v0.2.34 (stale-height fix · sticky drawers · ⋮ puts the panel away · home font · portrait cards · swipe-close tolerates scrolling)</small>
         </div>`;
 
     $('#extensions_settings').append(settingsHtml);
@@ -878,6 +878,66 @@ function injectHomeFont() {
     document.head.appendChild(link);
 }
 
+// --- Stale message height guard (post-reroll text stacking) ----------------
+//
+// ST's swipe transition (public/script.js -> animateSwipe/expandNewMessage)
+// puts a HARD PIXEL height on .mes, animates it to the new swipe's height, and
+// restores `height: auto` inside the jQuery animation's `complete` callback.
+// When that callback never runs — a fast reroll chain (queue:false animations
+// replace each other), an extension animating the same element, or the
+// `new_height < 103px` clamp on a swipe that is much shorter than the previous
+// one — .mes is left stuck at that px height. .mes has NO overflow clipping in
+// ST's CSS, so the remaining text paints *outside* its own bubble and over the
+// following message. With translucent/blurred bubbles it reads exactly like
+// "two messages stacked on top of each other".
+//
+// Every legitimate fixed height is transient (a swipe animation, <= ~1s), so
+// once the swipe has settled any px height left on a .mes is stale by
+// definition. Clear it and the bubble re-measures to its content.
+
+function clearStaleMesHeights() {
+    if (!mobileQuery.matches) {
+        return;
+    }
+    // Never fight a swipe that is still in flight.
+    if (document.body.dataset.swiping) {
+        setTimeout(clearStaleMesHeights, 400);
+        return;
+    }
+    let cleared = 0;
+    $('#chat .mes').each(function () {
+        const value = this.style.height;
+        if (!value || !/px$/.test(value)) {
+            return;
+        }
+        this.style.height = '';
+        cleared++;
+    });
+    if (cleared) {
+        console.log(`[fork-mobile] cleared stale fixed height on ${cleared} message(s)`);
+    }
+}
+
+function initStuckHeightFix() {
+    let timers = [];
+    const schedule = () => {
+        timers.forEach(clearTimeout);
+        // Two passes: ST's swipe is swipe-out + height restore + swipe-in
+        // (~2x animation_duration, default 300ms each side). 800ms catches the
+        // normal case; 2000ms catches slow devices / a reroll fired mid-swipe.
+        timers = [setTimeout(clearStaleMesHeights, 800), setTimeout(clearStaleMesHeights, 2000)];
+    };
+    [
+        event_types.MESSAGE_SWIPED,
+        event_types.CHARACTER_MESSAGE_RENDERED,
+        event_types.USER_MESSAGE_RENDERED,
+        event_types.MESSAGE_EDITED,
+        event_types.GENERATION_ENDED,
+        event_types.CHAT_CHANGED,
+    ].forEach(evt => eventSource.on(evt, schedule));
+    schedule();
+}
+
 // --- Init -------------------------------------------------------------------
 
 jQuery(async () => {
@@ -897,10 +957,11 @@ jQuery(async () => {
     keepForkPinned();
     addSettings();
     initLongMessages();
+    initStuckHeightFix();
     initComposeMode();
     initSwipeClose();
 
-    console.log('[fork-mobile] active v0.2.33 {topmenu:' + (extension_settings[extensionName].topCollapse ? 1 : 0) + ',sticky:' + (document.documentElement.dataset.forkStickyDrawers === '1' ? 1 : 0) + '}');
+    console.log('[fork-mobile] active v0.2.34 {topmenu:' + (extension_settings[extensionName].topCollapse ? 1 : 0) + ',sticky:' + (document.documentElement.dataset.forkStickyDrawers === '1' ? 1 : 0) + '}');
 });
 
 export function init() {
@@ -915,6 +976,7 @@ export function init() {
         buildTopMenu();
         keepForkPinned();
         initLongMessages();
+        initStuckHeightFix();
         initComposeMode();
         initSwipeClose();
     });
