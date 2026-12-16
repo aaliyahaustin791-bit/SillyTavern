@@ -17,6 +17,7 @@ import { MacroEnvBuilder } from './engine/MacroEnvBuilder.js';
 // Macro definition groups
 import { registerCoreMacros } from './definitions/core-macros.js';
 import { registerControlMacros } from './definitions/control-macros.js';
+import { registerIterationMacros } from './definitions/iteration-macros.js';
 import { registerEnvMacros } from './definitions/env-macros.js';
 import { registerStateMacros } from './definitions/state-macros.js';
 import { registerChatMacros } from './definitions/chat-macros.js';
@@ -70,6 +71,9 @@ export function initRegisterMacros() {
 
     // Control flow: if / elseif / else / unless / switch
     registerControlMacros();
+
+    // Iteration: foreach / map / filter / some / every / foreachMessage / foreachVar
+    registerIterationMacros();
 
     // Env / character / system / extras
     registerEnvMacros();
