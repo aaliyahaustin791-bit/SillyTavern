@@ -2,7 +2,27 @@ import { MacroParser } from './MacroParser.js';
 import { MacroCstWalker } from './MacroCstWalker.js';
 import { MacroRegistry, MacroValueType } from './MacroRegistry.js';
 import { logMacroGeneralError, logMacroInternalError, logMacroRuntimeWarning, logMacroSyntaxWarning } from './MacroDiagnostics.js';
-import { ELSE_MARKER } from '../definitions/core-macros.js';
+import { stripBranchMarkers } from './MacroMarkers.js';
+
+/**
+ * Maximum number of macro resolutions allowed in a single top-level
+ * `evaluate()` call, counting nested evaluations triggered from handlers
+ * ({{if}} resolving a branch, {{switch}} resolving a case label, dynamic
+ * macros calling resolve(), etc.). This is a work budget, not a nesting cap.
+ */
+const MAX_MACRO_RESOLUTIONS = 10000;
+
+/**
+ * Maximum nesting depth of `evaluate()` calls. Guards against handlers that
+ * resolve text which contains themselves, which would otherwise recurse until
+ * the stack overflows.
+ *
+ * Note that a single level of nesting in the template can cost more than one
+ * evaluate() call (a condition block resolves its condition and then its
+ * branch), so this is deliberately well above any plausible template depth;
+ * the resolution budget is the primary limiter.
+ */
+const MAX_EVALUATION_DEPTH = 256;
 
 /** @typedef {import('./MacroCstWalker.js').MacroCall} MacroCall */
 /** @typedef {import('./MacroEnv.types.js').MacroEnv} MacroEnv */
@@ -41,6 +61,15 @@ class MacroEngine {
     #preProcessors = [];
     /** @type {RegisteredProcessor[]} */
     #postProcessors = [];
+
+    /** Nesting depth of evaluate() calls (0 = not evaluating). */
+    #depth = 0;
+
+    /** @type {{ used: number, max: number, exhausted: boolean } | null} */
+    #budget = null;
+
+    /** Keys of macros currently being resolved, for recursive-expansion detection. */
+    #activeCalls = new Set();
 
     constructor() {
         this.#registerCorePreProcessors();
@@ -118,44 +147,113 @@ class MacroEngine {
         if (!input) {
             return '';
         }
-        const safeEnv = Object.freeze({ ...env });
 
-        const preProcessed = this.#runPreProcessors(input, safeEnv);
-
-        const { cst, lexingErrors, parserErrors } = MacroParser.parseDocument(preProcessed);
-
-        // For now, we log and still try to process what we can.
-        if (lexingErrors && lexingErrors.length > 0) {
-            logMacroSyntaxWarning({ phase: 'lexing', input, errors: lexingErrors });
+        // Evaluation guards are shared across every nested evaluate() call
+        // (handlers resolving branches, dynamic macros resolving their own
+        // output, etc.), so a runaway template cannot spin forever or blow
+        // the stack.
+        const isRootEvaluation = this.#depth === 0;
+        if (isRootEvaluation) {
+            this.#budget = { used: 0, max: MAX_MACRO_RESOLUTIONS, exhausted: false };
+            this.#activeCalls.clear();
         }
-        if (parserErrors && parserErrors.length > 0) {
-            logMacroSyntaxWarning({ phase: 'parsing', input, errors: parserErrors });
-        }
-
-        // If the parser did not produce a valid CST, fall back to the original input.
-        if (!cst || typeof cst !== 'object' || !cst.children) {
-            logMacroGeneralError({ message: 'Macro parser produced an invalid CST. Returning original input.', error: { input, lexingErrors, parserErrors } });
+        if (this.#depth >= MAX_EVALUATION_DEPTH) {
+            logMacroRuntimeWarning({ message: `Macro evaluation exceeded the maximum nesting depth (${MAX_EVALUATION_DEPTH}); leaving the remaining text unresolved.` });
             return input;
         }
+        this.#depth++;
 
-        let evaluated;
         try {
-            evaluated = MacroCstWalker.evaluateDocument({
-                text: preProcessed,
-                contextOffset,
-                cst,
-                env: safeEnv,
-                resolveMacro: this.#resolveMacro.bind(this),
-                trimContent: this.trimScopedContent.bind(this),
-            });
-        } catch (error) {
-            logMacroGeneralError({ message: 'Macro evaluation failed. Returning original input.', error: { input, error } });
-            return input;
+            const safeEnv = Object.freeze({ ...env });
+
+            const preProcessed = this.#runPreProcessors(input, safeEnv);
+
+            const { cst, lexingErrors, parserErrors } = MacroParser.parseDocument(preProcessed);
+
+            // For now, we log and still try to process what we can.
+            if (lexingErrors && lexingErrors.length > 0) {
+                logMacroSyntaxWarning({ phase: 'lexing', input, errors: lexingErrors });
+            }
+            if (parserErrors && parserErrors.length > 0) {
+                logMacroSyntaxWarning({ phase: 'parsing', input, errors: parserErrors });
+            }
+
+            // If the parser did not produce a valid CST, fall back to the original input.
+            if (!cst || typeof cst !== 'object' || !cst.children) {
+                logMacroGeneralError({ message: 'Macro parser produced an invalid CST. Returning original input.', error: { input, lexingErrors, parserErrors } });
+                return input;
+            }
+
+            let evaluated;
+            try {
+                evaluated = MacroCstWalker.evaluateDocument({
+                    text: preProcessed,
+                    contextOffset,
+                    cst,
+                    env: safeEnv,
+                    resolveMacro: this.#resolveMacro.bind(this),
+                    trimContent: this.trimScopedContent.bind(this),
+                });
+            } catch (error) {
+                logMacroGeneralError({ message: 'Macro evaluation failed. Returning original input.', error: { input, error } });
+                return input;
+            }
+
+            let result = this.#runPostProcessors(evaluated, safeEnv);
+
+            // Branch markers are stripped only from the final, top-level output.
+            // Nested evaluations (handlers resolving a branch or a case label)
+            // must keep theirs so the enclosing block can read the payload back.
+            if (isRootEvaluation) {
+                result = stripBranchMarkers(result);
+            }
+
+            return result;
+        } finally {
+            this.#depth--;
+            if (isRootEvaluation) {
+                this.#budget = null;
+            }
         }
+    }
 
-        const result = this.#runPostProcessors(evaluated, safeEnv);
+    /**
+     * Reports whether the current evaluation has run out of macro resolution
+     * budget. The walker checks this before doing work so that a halted
+     * evaluation stops immediately instead of grinding through the rest of the
+     * template.
+     *
+     * @returns {boolean} True when no more macro resolutions are allowed.
+     */
+    isBudgetExhausted() {
+        return this.#budget?.exhausted === true;
+    }
 
-        return result;
+    /**
+     * Consumes `count` units of the macro resolution budget. Marks the budget
+     * exhausted (and logs once) when the limit is exceeded.
+     *
+     * @param {number} [count=1] - Units to consume.
+     * @param {{ message: string } | null} [context] - Optional warning context.
+     * @returns {boolean} True when the budget is still available, false when exhausted.
+     */
+    consumeBudget(count = 1, context = null) {
+        if (!this.#budget) {
+            return true;
+        }
+        if (this.#budget.exhausted) {
+            return false;
+        }
+        this.#budget.used += count;
+        if (this.#budget.used > this.#budget.max) {
+            this.#budget.exhausted = true;
+            logMacroRuntimeWarning({
+                message: context?.message
+                    ?? `Macro resolution budget exceeded (${this.#budget.max} resolutions); leaving the rest of the template unresolved.`,
+            });
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -170,6 +268,39 @@ class MacroEngine {
         const raw = `{{${call.rawInner}}}`;
         if (!name) return raw;
 
+        // Shared resolution budget: a runaway template (recursive dynamic
+        // macro, expansion bomb) stops here instead of hanging the tab.
+        if (!this.consumeBudget(1)) {
+            return raw;
+        }
+
+        // Recursive expansion guard: if this exact call is already on the
+        // resolution stack, a handler resolved text that contains itself.
+        const cycleKey = `${name.toLowerCase()}\u0000${call.rawInner ?? ''}`;
+        if (this.#activeCalls.has(cycleKey)) {
+            logMacroRuntimeWarning({ message: `Recursive macro expansion detected for "{{${name}}}"; leaving it unresolved.`, call });
+            return raw;
+        }
+        this.#activeCalls.add(cycleKey);
+
+        try {
+            return this.#resolveMacroUnsafe(call, name, env, raw);
+        } finally {
+            this.#activeCalls.delete(cycleKey);
+        }
+    }
+
+    /**
+     * Body of #resolveMacro, separated so the caller can maintain the
+     * recursive-expansion stack around it.
+     *
+     * @param {MacroCall} call
+     * @param {string} name
+     * @param {MacroEnv} env
+     * @param {string} raw
+     * @returns {string}
+     */
+    #resolveMacroUnsafe(call, name, env, raw) {
         // First check if this is a dynamic macro to use. If so, we will create a temporary macro definition for it and use that over any registered macro.
         // Dynamic macro keys are normalized to lowercase for case-insensitive matching.
         /** @type {MacroDefinition|null} */
@@ -313,12 +444,6 @@ class MacroEngine {
         this.addPostProcessor(
             text => text.replace(/(?:\r?\n)*{{trim}}(?:\r?\n)*/gi, ''),
             { priority: 20, source: 'core:legacy-trim' },
-        );
-
-        // Remove any wrongly placed leftover ELSE_MARKER that might have been inserted during processing
-        this.addPostProcessor(
-            text => text.replaceAll(ELSE_MARKER, ''),
-            { priority: 30, source: 'core:cleanup-else-marker' },
         );
     }
 

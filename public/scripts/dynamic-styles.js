@@ -103,8 +103,19 @@ function applyDynamicFocusStyles(styleSheet, { fromExtension = false } = {}) {
      * @param {WrapperCond[]} wrappers - Wrapper conditions inherited from (at)import media
      */
     function processImportedStylesheet(sheet, wrappers = []) {
-        if (sheet && sheet.cssRules) {
-            processRules(sheet.cssRules, wrappers);
+        if (!sheet) {
+            return;
+        }
+        // A cross-origin @import (CDN font sheet, extension-injected sheet) throws
+        // on cssRules access. Skip it instead of aborting the whole pass.
+        let rules;
+        try {
+            rules = sheet.cssRules;
+        } catch {
+            return;
+        }
+        if (rules) {
+            processRules(rules, wrappers);
         }
     }
 
@@ -194,6 +205,13 @@ export function initDynamicStyles() {
 
     // Process all stylesheets on initial load
     Array.from(document.styleSheets).forEach(sheet => {
+        // Font/CDN/extension sheets from another origin can't be read; skip them
+        // quietly rather than logging a DOMException per sheet on every load.
+        try {
+            void sheet.cssRules;
+        } catch {
+            return;
+        }
         try {
             applyDynamicFocusStyles(sheet, { fromExtension: sheet.href?.toLowerCase().includes('scripts/extensions') == true });
         } catch (e) {

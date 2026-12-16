@@ -114,7 +114,9 @@ export function findUnclosedScopesRegex(text) {
             // Check if macro can accept scoped content
             // List-arg macros don't support scopes - they accept arbitrary inline args instead
             const macroDef = macroSystem.registry.getPrimaryMacro(name);
-            if (macroDef && macroDef.maxArgs > 0 && macroDef.list === null) {
+            // acceptsScoped: list-arg macros that still take a block body (e.g. {{switch}})
+            const canOpenScope = macroDef && ((macroDef.maxArgs > 0 && macroDef.list === null) || macroDef.acceptsScoped === true);
+            if (canOpenScope) {
                 // Try to find closing }} to extract trailing whitespace
                 let paddingAfter = '';
                 const afterMatch = text.slice(match.index + match[0].length);
@@ -575,8 +577,8 @@ export function buildEnhancedMacroOptions(context, textUpToCursor, { isForced = 
     const isTypingClosingBrace = context.isTypingClosingBrace ?? false;
     const shouldShowMatchingMacroDetails = isTypingArgs || isTypingClosingBrace;
 
-    // Check if we're inside a scoped {{if}} for {{else}} selectability
-    const isInsideScopedIf = unclosedScopes.some(scope => scope.name === 'if');
+    // Check if we're inside a scoped block that accepts {{else}} (if / unless / switch)
+    const isInsideScopedIf = unclosedScopes.some(scope => ['if', 'unless', 'switch'].includes(scope.name));
 
     // Track if any macro matches the identifier (for "no match" message)
     let hasMatchingMacro = false;

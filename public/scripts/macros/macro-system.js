@@ -16,6 +16,7 @@ import { MacroEnvBuilder } from './engine/MacroEnvBuilder.js';
 
 // Macro definition groups
 import { registerCoreMacros } from './definitions/core-macros.js';
+import { registerControlMacros } from './definitions/control-macros.js';
 import { registerEnvMacros } from './definitions/env-macros.js';
 import { registerStateMacros } from './definitions/state-macros.js';
 import { registerChatMacros } from './definitions/chat-macros.js';
@@ -66,6 +67,9 @@ export const macros = {
 export function initRegisterMacros() {
     // Core utilities and generic helpers
     registerCoreMacros();
+
+    // Control flow: if / elseif / else / unless / switch
+    registerControlMacros();
 
     // Env / character / system / extras
     registerEnvMacros();

@@ -379,9 +379,21 @@ class MacroCstWalker {
 
         const children = macroNode.children || {};
 
+        // Halted evaluation: once the resolution budget is gone (or an earlier
+        // cycle was detected) leave this macro's source text untouched instead
+        // of evaluating arguments or scoped content.
+        if (MacroEngine.isBudgetExhausted()) {
+            const haltedRange = this.#getMacroRange(macroNode);
+            return text.slice(haltedRange.startOffset, haltedRange.endOffset + 1);
+        }
+
         // Check if this is a variable expression (has variableExpr child)
         const variableExprNode = /** @type {CstNode?} */ ((children.variableExpr || [])[0]);
         if (variableExprNode) {
+            if (!MacroEngine.consumeBudget(1)) {
+                const exhaustedRange = this.#getMacroRange(macroNode);
+                return text.slice(exhaustedRange.startOffset, exhaustedRange.endOffset + 1);
+            }
             return this.#evaluateVariableExpr(macroNode, variableExprNode, context);
         }
 
@@ -1320,9 +1332,14 @@ class MacroCstWalker {
         const argumentNodes = /** @type {CstNode[]} */ (argumentsNode?.children?.argument || []);
         const currentArgCount = argumentNodes.length;
 
-        // List-arg macros don't support scoped content - they accept arbitrary inline args instead
-        if (def.list) {
+        // List-arg macros don't support scoped content - they accept arbitrary inline args instead.
+        // A macro can opt back in with `acceptsScoped: true` (used by {{switch}}, whose
+        // block form carries a raw template body while its inline form carries a list).
+        if (def.list && !def.acceptsScoped) {
             return false;
+        }
+        if (def.acceptsScoped) {
+            return true;
         }
 
         // Check if adding 1 more argument (scoped content) would be valid

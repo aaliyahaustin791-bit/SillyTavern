@@ -1,23 +1,16 @@
 import { seedrandom, droll } from '../../../lib.js';
 import { chat_metadata, main_api, getMaxPromptTokens, getMaxContextTokens, getMaxResponseTokens, extension_prompts, getCurrentChatId } from '../../../script.js';
-import { getStringHash, isFalseBoolean } from '../../utils.js';
+import { getStringHash } from '../../utils.js';
 import { textgenerationwebui_banned_in_macros } from '../../textgen-settings.js';
 import { inject_ids } from '../../constants.js';
 import { MacroRegistry, MacroCategory, MacroValueType } from '../engine/MacroRegistry.js';
-import { MACRO_VARIABLE_SHORTHAND_PATTERN } from '../engine/MacroLexer.js';
-import { MacroParser } from '../engine/MacroParser.js';
-import { MacroCstWalker } from '../engine/MacroCstWalker.js';
+import { ELSE_MARKER } from '../engine/MacroMarkers.js';
 
 /**
- * Marker used by {{else}} to split content in {{if}} blocks.
- * Uses control characters to minimize collision with real content.
- *
- * This marker is used internally by the macro engine to separate if/else branches.
- * It should never appear in user-generated content.
- *
- * @type {string}
+ * Re-exported for callers that still import ELSE_MARKER from this module.
+ * The markers themselves live in engine/MacroMarkers.js.
  */
-export const ELSE_MARKER = '\u0000\u001FELSE\u001F\u0000';
+export { ELSE_MARKER };
 
 /**
  * Registers SillyTavern's core built-in macros in the MacroRegistry.
@@ -90,125 +83,6 @@ export function registerCoreMacros() {
             if (isScoped) return content ?? '';
             // Non-scoped: return marker for post-processing regex
             return '{{trim}}';
-        },
-    });
-
-    /**
-     * Splits raw content on the first {{else}} macro at nesting depth 0.
-     * Tracks scoped {{if}}/{{/if}} pairs to find the correct top-level else.
-     * Only {{if}} with 1 argument (condition only) are considered scoped blocks.
-     *
-     * @param {string} content - The raw content to split
-     * @returns {{ thenBranch: string, elseBranch: string | undefined }}
-     */
-    function splitOnTopLevelElse(content) {
-        const { cst } = MacroParser.parseDocument(content);
-        const macroNodes = /** @type {import('chevrotain').CstNode[]} */ (cst?.children?.macro || []);
-
-        let depth = 0;
-        for (const macroNode of macroNodes) {
-            const info = MacroCstWalker.extractMacroInfo(macroNode);
-            if (!info) continue;
-
-            // Only track scoped {{if}} blocks (1 arg = condition only, expects {{/if}})
-            // Inline {{if condition::content}} has 2 args and doesn't affect depth
-            if (info.name === 'if' && !info.isClosing && info.argCount === 1) {
-                depth++;
-            } else if (info.name === 'if' && info.isClosing) {
-                depth--;
-            } else if (info.name === 'else' && depth === 0) {
-                return {
-                    thenBranch: content.slice(0, info.startOffset),
-                    elseBranch: content.slice(info.endOffset + 1),
-                };
-            }
-        }
-
-        return { thenBranch: content, elseBranch: undefined };
-    }
-
-    // {{if condition}}content{{/if}} -> conditional content
-    // {{if condition}}then-content{{else}}else-content{{/if}} -> conditional with else branch
-    // {{if !condition}}content{{/if}} -> inverted conditional (negated)
-    // Condition can be a macro name (resolved automatically), variable shorthand (.var or $var), or any value
-    MacroRegistry.registerMacro('if', {
-        category: MacroCategory.UTILITY,
-        description: 'Conditional macro. Returns the content if the condition is truthy, otherwise returns nothing (or the else branch if present). Prefix the condition with ! to invert. If the condition is a registered macro name (without braces), it will be resolved first. Variable shorthands (.varname for local, $varname for global) are also supported.',
-        unnamedArgs: [
-            {
-                name: 'condition',
-                description: 'The condition to evaluate. Prefix with ! to invert. Can be a macro name (auto-resolved), variable shorthand (.var or $var), or a value. Falsy: empty string, "false", "off", "0".',
-            },
-            {
-                name: 'content',
-                description: 'The content to return if condition is truthy (typically provided as scoped content). May contain {{else}} to define an else branch.',
-            },
-        ],
-        displayOverride: '{{if condition}}then{{else}}other{{/if}}',
-        exampleUsage: [
-            '{{if description}}# Description\n{{description}}{{/if}}',
-            '{{if charVersion}}{{charVersion}}{{else}}No version{{/if}}',
-            '{{if !personality}}No personality defined{{/if}}',
-            '{{if {{getvar::showHeader}}}}# Header{{/if}}',
-            '{{if .myvar}}Local var exists{{/if}}',
-            '{{if $globalFlag}}Global flag is set{{/if}}',
-        ],
-        returns: 'The content if condition is truthy, else branch or empty string otherwise.',
-        // Delay argument resolution so nested macros are only evaluated in the chosen branch
-        delayArgResolution: true,
-        handler: ({ unnamedArgs: [rawCondition, rawContent], flags, resolve, trimContent }) => {
-            // With delayArgResolution: true, args contain raw (unresolved) text.
-            // We resolve the condition first, then only resolve the chosen branch.
-
-            // Check if the condition starts with ! for inversion
-            let inverted = false;
-            let condition = rawCondition;
-            if (/^\s*!/.test(rawCondition)) {
-                inverted = true;
-                condition = rawCondition.replace(/^\s*!\s*/, '');
-            }
-
-            // Resolve the condition (may contain nested macros like {{getvar::x}})
-            condition = resolve(condition);
-
-            // Check if condition is a variable shorthand (.varname or $varname)
-            // If so, resolve it using the appropriate variable macro
-            const varShorthandRegex = new RegExp(`^([.$])(${MACRO_VARIABLE_SHORTHAND_PATTERN.source})$`);
-            const varShorthandMatch = condition.match(varShorthandRegex);
-            if (varShorthandMatch) {
-                const [, prefix, varName] = varShorthandMatch;
-                const varMacro = prefix === '.' ? 'getvar' : 'getglobalvar';
-                condition = resolve(`{{${varMacro}::${varName}}}`);
-            } else {
-                // Check if condition is a registered macro name (without braces)
-                // If so, resolve it first (only for macros that accept 0 required args)
-                const macroDef = MacroRegistry.getPrimaryMacro(condition);
-                if (macroDef && macroDef.minArgs === 0) {
-                    condition = resolve(`{{${condition}}}`);
-                }
-            }
-
-            // Check if condition is falsy: empty string or isFalseBoolean
-            let isFalsy = condition === '' || isFalseBoolean(condition);
-            if (inverted) isFalsy = !isFalsy;
-
-            // Split raw content on {{else}} macro at the top nesting level
-            // We need to track nesting depth to find the correct {{else}} for this if
-            const { thenBranch, elseBranch } = splitOnTopLevelElse(rawContent);
-
-            // Only resolve the chosen branch
-            const chosenBranch = !isFalsy ? thenBranch : elseBranch;
-            if (chosenBranch === undefined) {
-                return '';
-            }
-
-            // Resolve nested macros in the chosen branch
-            // Trim result unless # flag is set (preserveWhitespace)
-            let result = resolve(chosenBranch);
-            if (!flags.preserveWhitespace) {
-                result = trimContent(result);
-            }
-            return result;
         },
     });
 

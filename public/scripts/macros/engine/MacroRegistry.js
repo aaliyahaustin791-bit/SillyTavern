@@ -72,6 +72,7 @@ export const MacroValueType = Object.freeze({
  * @property {string} [displayOverride] - Override the auto-generated macro signature for display (must include curly braces, e.g. "{{macro::arg}}").
  * @property {string|string[]} [exampleUsage] - Example usage(s) shown in documentation (must include curly braces).
  * @property {boolean} [delayArgResolution=false] - If true, nested macros in arguments or scope are NOT resolved before calling the handler. The handler receives raw argument text and must call resolve() manually. Use sparingly - only for control-flow macros like {{if}}.
+ * @property {boolean} [acceptsScoped=false] - If true, the macro accepts scoped content even when it declares a `list` (list-arg macros are otherwise rejected as scope openers). Use for block macros whose body is a raw template, like {{switch}}.
  * @property {MacroHandler} handler - The handler function for the macro.
  */
 
@@ -145,6 +146,7 @@ export const MacroValueType = Object.freeze({
  * @property {string|null} displayOverride - Override for the auto-generated macro signature display.
  * @property {string[]} exampleUsage - Example usage strings for documentation.
  * @property {boolean} delayArgResolution - If true, nested macros in arguments are NOT resolved before calling the handler. The handler receives raw argument text and must call resolve() manually. Use sparingly - only for control-flow macros like {{if}}.
+ * @property {boolean} acceptsScoped - If true, the macro accepts scoped content even when it declares a `list`.
  * @property {MacroHandler} handler
  * @property {MacroSource} source
  * @property {string|null} aliasOf - If this is an alias, the primary macro name this is an alias of. Can also be used to check if this is an alias macro.
@@ -499,6 +501,7 @@ class MacroRegistry {
             displayOverride: rawDisplayOverride,
             exampleUsage: rawExampleUsage,
             delayArgResolution: rawDelayArgResolution,
+            acceptsScoped: rawAcceptsScoped,
             handler,
         } = options;
 
@@ -654,6 +657,12 @@ class MacroRegistry {
             delayArgResolution = rawDelayArgResolution;
         }
 
+        let acceptsScoped = false;
+        if (rawAcceptsScoped !== undefined) {
+            if (typeof rawAcceptsScoped !== 'boolean') throw new Error(`Macro "${name}" options.acceptsScoped must be a boolean when provided.`);
+            acceptsScoped = rawAcceptsScoped;
+        }
+
         /** @type {MacroDefinition} */
         const definition = {
             name: name,
@@ -670,6 +679,7 @@ class MacroRegistry {
             displayOverride,
             exampleUsage,
             delayArgResolution,
+            acceptsScoped,
             handler,
             source: source ?? { name: 'dynamic', isExtension: false, isThirdParty: false },
             aliasOf: null,
