@@ -9,22 +9,89 @@
  * regenerate/swipe only, quoting the previous take's opening and requiring a
  * different option from the ones already on the table.
  *
+ * v0.2: NemoPresetExt's ReSwipe feature (enableReSwipe) also injects a user
+ * message on swipes that quotes the ENTIRE previous take as a "previously
+ * rejected swipe" and tells the model to "think about why it was likely
+ * rejected" — with no reason given. The model concludes nothing was wrong and
+ * rewords the same beat. So when that wrapper is detected in the prompt, the
+ * directive supplies the missing rejection reason; and the template now tells
+ * the model to rewrite the tracker/state fields for its own take instead of
+ * copying the rejected one's.
+ *
  * Everything here is a pure function or a small state machine so it can be
  * tested under plain Node (see the harness) without loading ST.
  */
 
-/** Placeholders: {take} = take number, {opening} = excerpt of the previous take. */
-export const DEFAULT_TEMPLATE = `[ALTERNATIVE TAKE {take} — this is a re-roll of the same moment]
-- The previous take opened with: "{opening}"
-- Do not reuse that opening image, staging or sentence pattern, and do not replay the previous take's beats in the same order.
-- Choose a DIFFERENT option from the ones already on the table (who acts first, which thread advances, what interrupts, which offer is answered) and commit to it.
-- Keep everything else unchanged: same point in continuity, same trackers and output format, same voice and content rules.`;
+/** Current template version — bump when DEFAULT_TEMPLATE changes. */
+export const TEMPLATE_VERSION = 2;
+
+/**
+ * Placeholders: {take} = take number, {opening} = excerpt of the rejected take,
+ * {rejection} = the rejection-reason line (dropped when the prompt has no
+ * rejection wrapper). Lines whose placeholder resolves empty are removed.
+ */
+export const DEFAULT_TEMPLATE = `[ALTERNATIVE TAKE {take} — a replacement for the rejected take]
+- The rejected take opened with: "{opening}"
+- {rejection}
+- Do not reuse that opening image, staging or sentence pattern, and do not replay its beats in the same order.
+- Choose a DIFFERENT option from the ones already available in the story state (who acts first, which thread advances, what interrupts, which offer is answered) and commit to it.
+- Rewrite the state and tracker fields you output so they describe THIS take's outcome — do not copy the rejected take's resolved / unresolved / toward-next / pending lines.
+- Everything else stays: same point in continuity, same output format and tracker labels, same voice and content rules.`;
+
+/** Templates shipped in earlier versions; migrated to DEFAULT_TEMPLATE on boot. */
+export const LEGACY_TEMPLATES = [
+    '[ALTERNATIVE TAKE {take} — this is a re-roll of the same moment]\n- The previous take opened with: "{opening}"\n- Do not reuse that opening image, staging or sentence pattern, and do not replay the previous take\'s beats in the same order.\n- Choose a DIFFERENT option from the ones already on the table (who acts first, which thread advances, what interrupts, which offer is answered) and commit to it.\n- Keep everything else unchanged: same point in continuity, same trackers and output format, same voice and content rules.',
+];
+
+/** The line substituted for {rejection} when a rejection wrapper is present. */
+export const REJECTION_REASON = 'Rejection reason: it was rejected for repeating the beat before it — the same opening image, the same staging, the same outcome. That repetition is the thing to fix.';
 
 /** Generation types that are re-rolls of an existing AI message. */
 const REROLL_TYPES = new Set(['regenerate', 'swipe']);
 
 /** How long a captured nudge stays armed if the prompt never arrives. */
 export const DEFAULT_TTL_MS = 120000;
+
+/**
+ * True when the prompt carries a rejection wrapper (NemoPresetExt ReSwipe, or
+ * any equivalent): a message quoting the rejected take as a negative example.
+ *
+ * @param {any[]} chat
+ * @returns {boolean}
+ */
+export function hasRejectionWrapper(chat) {
+    if (!Array.isArray(chat)) return false;
+    for (let i = chat.length - 1; i >= Math.max(0, chat.length - 4); i--) {
+        const content = String(chat[i]?.content ?? chat[i]?.mes ?? '');
+        if (/previously rejected swipe/i.test(content)) return true;
+        if (chat[i]?.extra?.nemo_reswipe === true) return true;
+    }
+    return false;
+}
+
+/**
+ * Fills in missing settings keys and upgrades a stock old template to the
+ * current one. User-edited templates are left alone.
+ *
+ * @param {any} settings
+ * @returns {any} the same object, migrated in place
+ */
+export function migrateSettings(settings) {
+    const s = settings && typeof settings === 'object' ? settings : {};
+    if (s.enabled === undefined) s.enabled = true;
+    if (s.openingChars === undefined) s.openingChars = 220;
+    if (typeof s.template !== 'string' || s.template.trim() === '') s.template = DEFAULT_TEMPLATE;
+
+    const version = Number(s.templateVersion ?? 1);
+    if (version < TEMPLATE_VERSION) {
+        const current = s.template.trim();
+        if (LEGACY_TEMPLATES.some(legacy => legacy.trim() === current)) {
+            s.template = DEFAULT_TEMPLATE;
+        }
+        s.templateVersion = TEMPLATE_VERSION;
+    }
+    return s;
+}
 
 /**
  * @param {string} type GENERATION_STARTED type ('normal', 'regenerate', 'swipe', 'continue', 'impersonate', 'quiet'…)
@@ -72,23 +139,31 @@ export function extractOpening(text, maxChars = 220) {
 }
 
 /**
- * Builds the directive text. Lines containing {opening} are dropped when there
- * is no previous take (first generation, empty message).
+ * Builds the directive text. Any line carrying a placeholder that resolves to
+ * empty ({opening} with no previous take, {rejection} without a rejection
+ * wrapper) is dropped, so the directive never dangles a reference to material
+ * the model cannot see.
  *
- * @param {{ takeNumber?: number, opening?: string }} nudge
+ * @param {{ takeNumber?: number, opening?: string, reSwipe?: boolean }} nudge
  * @param {string} [template]
  * @returns {string}
  */
-export function buildNudge({ takeNumber = 1, opening = '' } = {}, template = DEFAULT_TEMPLATE) {
+export function buildNudge({ takeNumber = 1, opening = '', reSwipe = false } = {}, template = DEFAULT_TEMPLATE) {
     const raw = String(template ?? '').trim();
     if (raw === '') return '';
     const excerpt = String(opening ?? '');
+    const rejection = reSwipe ? REJECTION_REASON : '';
     const lines = raw
         .split('\n')
-        .filter(line => excerpt !== '' || !line.includes('{opening}'));
+        .filter(line => {
+            if (line.includes('{opening}') && excerpt === '') return false;
+            if (line.includes('{rejection}') && rejection === '') return false;
+            return true;
+        });
     return lines.join('\n')
         .replace(/\{take\}/g, String(takeNumber))
         .replace(/\{opening\}/g, excerpt)
+        .replace(/\{rejection\}/g, rejection)
         .replace(/\n{3,}/g, '\n\n')
         .trim();
 }
@@ -196,7 +271,8 @@ export function createRerollNudge({ getChat, getSettings, now = Date.now, ttlMs 
             if (!Array.isArray(chat)) return false;
 
             const settings = getSettings() || {};
-            const directive = buildNudge(pending, settings.template ?? DEFAULT_TEMPLATE);
+            const reSwipe = hasRejectionWrapper(chat);
+            const directive = buildNudge({ ...pending, reSwipe }, settings.template ?? DEFAULT_TEMPLATE);
             if (directive === '') return false;
 
             chat.push({ role: 'system', content: directive, __rerollNudge: true });

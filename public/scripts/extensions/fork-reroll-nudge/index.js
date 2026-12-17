@@ -18,27 +18,18 @@
 
 import { extension_settings } from '../../extensions.js';
 import { eventSource, event_types, saveSettingsDebounced } from '../../../script.js';
-import { DEFAULT_TEMPLATE, createRerollNudge } from './nudge-core.js';
+import { DEFAULT_TEMPLATE, createRerollNudge, migrateSettings } from './nudge-core.js';
 
 const extensionName = 'fork-reroll-nudge';
 
-// NOTE: merge defaults per key. A whole-object `if (!settings) settings = {...}`
-// guard silently drops newly added keys on existing installs.
-const defaultSettings = {
-    enabled: true,
-    openingChars: 220,
-    template: DEFAULT_TEMPLATE,
-};
-
+// NOTE: per-key defaults + template migration live in migrateSettings()
+// (nudge-core.js) so they are unit-tested. A whole-object guard has silently
+// dropped newly added keys in this fork before.
 function settings() {
     if (!extension_settings[extensionName] || typeof extension_settings[extensionName] !== 'object') {
         extension_settings[extensionName] = {};
     }
-    const s = extension_settings[extensionName];
-    for (const [key, value] of Object.entries(defaultSettings)) {
-        if (s[key] === undefined) s[key] = value;
-    }
-    return s;
+    return migrateSettings(extension_settings[extensionName]);
 }
 
 const nudge = createRerollNudge({
@@ -92,7 +83,8 @@ function buildPanel() {
         <div class="frn-hint">
             Only on regenerate / new swipe. One hidden instruction is appended to the end of the
             prompt, quoting the previous take's opening and asking for a different option from the
-            ones already on the table. Normal generations are untouched.
+            ones already in the story state. When NemoPresetExt's ReSwipe wrapper is present it
+            also supplies the missing rejection reason. Normal generations are untouched.
         </div>
         <label class="frn-row frn-col">
             <span>Opening excerpt (characters)</span>
