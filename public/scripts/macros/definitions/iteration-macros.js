@@ -20,6 +20,7 @@
 
 import { MacroRegistry, MacroCategory } from '../engine/MacroRegistry.js';
 import { isConditionTruthy, resolveInlineShorthands } from '../engine/MacroConditions.js';
+import { getVariableStores, snapshotVars, restoreVars } from '../engine/MacroVarStore.js';
 import { chat_metadata } from '../../../script.js';
 import { extension_settings } from '../../extensions.js';
 
@@ -28,16 +29,6 @@ const MAX_ITERATION_ITEMS = 1000;
 
 /** Suffixes bound alongside the loop variable itself. */
 const LOOP_SUFFIXES = ['', '_index', '_number', '_count', '_first', '_last'];
-
-/** @returns {{ local: any, global: any }} */
-function getVariableStores() {
-    try {
-        const context = SillyTavern.getContext();
-        return { local: context.variables.local, global: context.variables.global };
-    } catch {
-        return { local: undefined, global: undefined };
-    }
-}
 
 /**
  * Splits a delimited string into trimmed, non-empty items.
@@ -61,34 +52,6 @@ function formatList(items) {
 /** @param {string} varName @param {string[]} extra */
 function loopKeys(varName, extra = []) {
     return [...LOOP_SUFFIXES, ...extra].map(suffix => `${varName}${suffix}`);
-}
-
-/**
- * @param {any} store
- * @param {string[]} keys
- * @returns {Map<string, { existed: boolean, value: any }>}
- */
-function snapshotVars(store, keys) {
-    const saved = new Map();
-    for (const key of keys) {
-        const existed = store.has(key) === true;
-        saved.set(key, { existed, value: existed ? store.get(key) : undefined });
-    }
-    return saved;
-}
-
-/**
- * @param {any} store
- * @param {Map<string, { existed: boolean, value: any }>} saved
- */
-function restoreVars(store, saved) {
-    for (const [key, previous] of saved) {
-        if (previous.existed) {
-            store.set(key, previous.value);
-        } else {
-            store.del(key);
-        }
-    }
 }
 
 /**

@@ -22,6 +22,8 @@ import { registerLogicMacros } from './definitions/logic-macros.js';
 import { registerMathMacros } from './definitions/math-macros.js';
 import { registerStringMacros } from './definitions/string-macros.js';
 import { registerListMacros } from './definitions/list-macros.js';
+import { registerScopeMacros } from './definitions/scope-macros.js';
+import { registerMessageMacros } from './definitions/message-macros.js';
 import { registerEnvMacros } from './definitions/env-macros.js';
 import { registerStateMacros } from './definitions/state-macros.js';
 import { registerChatMacros } from './definitions/chat-macros.js';
@@ -84,6 +86,10 @@ export function initRegisterMacros() {
     registerMathMacros();
     registerStringMacros();
     registerListMacros();
+
+    // State + message helpers (Stage 4): let / rcounter / counter / toggle, messageAt / messagesBy / chatAge
+    registerScopeMacros();
+    registerMessageMacros();
 
     // Env / character / system / extras
     registerEnvMacros();
