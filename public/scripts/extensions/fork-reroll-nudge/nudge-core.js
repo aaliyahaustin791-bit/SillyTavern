@@ -53,20 +53,64 @@ const REROLL_TYPES = new Set(['regenerate', 'swipe']);
 export const DEFAULT_TTL_MS = 120000;
 
 /**
- * True when the prompt carries a rejection wrapper (NemoPresetExt ReSwipe, or
- * any equivalent): a message quoting the rejected take as a negative example.
+ * Index of the rejection wrapper message (NemoPresetExt ReSwipe, or any
+ * equivalent): a message quoting the rejected take as a negative example, or
+ * -1. Scans the whole prompt: ST's prompt manager places its own blocks AFTER
+ * the interceptor's injection, so the wrapper sits several messages from the
+ * end (measured: 6 messages from the end when the nudge fires).
  *
+ * @param {any[]} chat
+ * @returns {number}
+ */
+export function findRejectionWrapper(chat) {
+    if (!Array.isArray(chat)) return -1;
+    for (let i = chat.length - 1; i >= 0; i--) {
+        const content = String(chat[i]?.content ?? chat[i]?.mes ?? '');
+        if (/previously rejected swipe/i.test(content)) return i;
+        if (chat[i]?.extra?.nemo_reswipe === true) return i;
+    }
+    return -1;
+}
+
+/**
  * @param {any[]} chat
  * @returns {boolean}
  */
 export function hasRejectionWrapper(chat) {
-    if (!Array.isArray(chat)) return false;
-    for (let i = chat.length - 1; i >= Math.max(0, chat.length - 4); i--) {
-        const content = String(chat[i]?.content ?? chat[i]?.mes ?? '');
-        if (/previously rejected swipe/i.test(content)) return true;
-        if (chat[i]?.extra?.nemo_reswipe === true) return true;
-    }
-    return false;
+    return findRejectionWrapper(chat) >= 0;
+}
+
+/**
+ * Shrinks the rejected take quoted inside the wrapper to its first `head` and
+ * last `tail` chars, leaving the instruction and the code fence intact. This is
+ * the heavyweight anchor: NemoPresetExt quotes the previous take verbatim
+ * (~23k chars in the tracked chat), and a model handed a full copy of its own
+ * last reply paraphrases it no matter what the surrounding text asks for.
+ *
+ * @param {any[]} chat
+ * @param {{ head?: number, tail?: number }} [options]
+ * @returns {{ trimmed: boolean, omitted: number }}
+ */
+export function trimRejectedQuote(chat, { head = 400, tail = 300 } = {}) {
+    const index = findRejectionWrapper(chat);
+    if (index < 0) return { trimmed: false, omitted: 0 };
+    const message = chat[index];
+    if (!message || typeof message !== 'object') return { trimmed: false, omitted: 0 };
+    const key = Object.prototype.hasOwnProperty.call(message, 'content') ? 'content' : 'mes';
+    const text = String(message[key] ?? '');
+    const marker = text.toLowerCase().indexOf('previously rejected swipe:');
+    if (marker < 0) return { trimmed: false, omitted: 0 };
+
+    const after = text.slice(marker);
+    const fence = after.match(/^([^\n]*\n)(\s*(`{3,})\s*\n)([\s\S]*?)(\n\s*\3\s*)$/);
+    if (!fence) return { trimmed: false, omitted: 0 };
+    const [, labelLine, openFence, , body, closeFence] = fence;
+    if (body.length <= head + tail + 80) return { trimmed: false, omitted: 0 };
+
+    const omitted = body.length - head - tail;
+    const trimmed = `${body.slice(0, head)}\n…[${omitted} chars of the rejected take omitted]…\n${body.slice(-tail)}`;
+    message[key] = text.slice(0, marker) + labelLine + openFence + trimmed + closeFence;
+    return { trimmed: true, omitted };
 }
 
 /**
@@ -80,6 +124,9 @@ export function migrateSettings(settings) {
     const s = settings && typeof settings === 'object' ? settings : {};
     if (s.enabled === undefined) s.enabled = true;
     if (s.openingChars === undefined) s.openingChars = 220;
+    if (s.trimRejected === undefined) s.trimRejected = true;
+    if (s.trimHead === undefined) s.trimHead = 400;
+    if (s.trimTail === undefined) s.trimTail = 300;
     if (typeof s.template !== 'string' || s.template.trim() === '') s.template = DEFAULT_TEMPLATE;
 
     const version = Number(s.templateVersion ?? 1);
@@ -272,6 +319,13 @@ export function createRerollNudge({ getChat, getSettings, now = Date.now, ttlMs 
 
             const settings = getSettings() || {};
             const reSwipe = hasRejectionWrapper(chat);
+            if (reSwipe && settings.trimRejected !== false) {
+                const { trimmed, omitted } = trimRejectedQuote(chat, {
+                    head: settings.trimHead ?? 400,
+                    tail: settings.trimTail ?? 300,
+                });
+                if (trimmed) console.log(`[Reroll Nudge] trimmed ${omitted} chars from the quoted rejected take.`);
+            }
             const directive = buildNudge({ ...pending, reSwipe }, settings.template ?? DEFAULT_TEMPLATE);
             if (directive === '') return false;
 

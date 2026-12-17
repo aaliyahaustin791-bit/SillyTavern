@@ -80,11 +80,18 @@ function buildPanel() {
             <input type="checkbox" id="frn-enabled">
             <span>Steer re-rolls to a different take</span>
         </label>
+        <label class="frn-row frn-check">
+            <input type="checkbox" id="frn-trim">
+            <span>Trim the rejected take that ReSwipe quotes</span>
+        </label>
         <div class="frn-hint">
             Only on regenerate / new swipe. One hidden instruction is appended to the end of the
             prompt, quoting the previous take's opening and asking for a different option from the
             ones already in the story state. When NemoPresetExt's ReSwipe wrapper is present it
-            also supplies the missing rejection reason. Normal generations are untouched.
+            also supplies the missing rejection reason — and, with the box above ticked, cuts the
+            quoted copy of the rejected take (~23k chars in a tracked chat) down to its first and
+            last few hundred characters, leaving the instruction and code fence intact. Normal
+            generations are untouched.
         </div>
         <label class="frn-row frn-col">
             <span>Opening excerpt (characters)</span>
@@ -105,6 +112,13 @@ function bindPanel(panel) {
     enabled.checked = s.enabled !== false;
     enabled.addEventListener('change', () => {
         s.enabled = enabled.checked;
+        saveSettingsDebounced();
+    });
+
+    const trim = panel.querySelector('#frn-trim');
+    trim.checked = s.trimRejected !== false;
+    trim.addEventListener('change', () => {
+        s.trimRejected = trim.checked;
         saveSettingsDebounced();
     });
 
