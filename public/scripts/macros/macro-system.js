@@ -18,6 +18,10 @@ import { MacroEnvBuilder } from './engine/MacroEnvBuilder.js';
 import { registerCoreMacros } from './definitions/core-macros.js';
 import { registerControlMacros } from './definitions/control-macros.js';
 import { registerIterationMacros } from './definitions/iteration-macros.js';
+import { registerLogicMacros } from './definitions/logic-macros.js';
+import { registerMathMacros } from './definitions/math-macros.js';
+import { registerStringMacros } from './definitions/string-macros.js';
+import { registerListMacros } from './definitions/list-macros.js';
 import { registerEnvMacros } from './definitions/env-macros.js';
 import { registerStateMacros } from './definitions/state-macros.js';
 import { registerChatMacros } from './definitions/chat-macros.js';
@@ -74,6 +78,12 @@ export function initRegisterMacros() {
 
     // Iteration: foreach / map / filter / some / every / foreachMessage / foreachVar
     registerIterationMacros();
+
+    // Logic, math, string and list helpers (Stage 3)
+    registerLogicMacros();
+    registerMathMacros();
+    registerStringMacros();
+    registerListMacros();
 
     // Env / character / system / extras
     registerEnvMacros();
